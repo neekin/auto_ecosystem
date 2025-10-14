@@ -20,11 +20,13 @@
     <%# Includes all stylesheet files in app/assets/stylesheets %>
     <%= stylesheet_link_tag :app, "data-turbo-track": "reload" %>
     <%= javascript_include_tag "application", "data-turbo-track": "reload", type: "module" %>
-    <script>
-      window.ASSETS = window.ASSETS || {};
-      // Rails asset pipeline 会指向编译后的 fingerprint 路径
-      window.ASSETS.pig = "<%= asset_path('MiniWorldSprites/Animals/Pig.png') %>";
-    </script>
+    <%= tag.meta name: 'sprite-map', content: {
+      pig: asset_path('MiniWorldSprites/Animals/Pig.png'),
+      sheep: asset_path('MiniWorldSprites/Animals/Sheep.png'),
+      chicken: asset_path('MiniWorldSprites/Animals/Chicken.png'),
+      chick: asset_path('MiniWorldSprites/Animals/Chick.png'),
+      boar: asset_path('MiniWorldSprites/Animals/Boar.png'),
+    }.to_json %>
   </head>
 
   <body>

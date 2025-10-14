@@ -16,10 +16,14 @@ export class Animal {
   // 1) 直接提供 {group:{dir:{start,end}}}
   // 2) 行号格式 { _meta:{cols:<number>} , group:{dir:{row:<r>, length:<n>}} }
   this.frames = this._normalizeFrames(config.frames);
+  this.hasAttack = !!(this.frames.attack && Object.keys(this.frames.attack).length);
     this.speed = config.speed ?? 40;
   this.attackChance = config.attackChance ?? 0.3; // idle 时尝试攻击概率
     this.changeInterval = config.changeInterval ?? 1200;
     this.postAttackCooldown = config.postAttackCooldown ?? 350;
+  this.collisionCooldownMs = config.collisionCooldownMs ?? 250; // 碰撞后方向调整冷却，降低抖动
+  this.lastCollisionTurnTime = 0;
+  this.spawnTime = scene.time.now; // 每只动物的出生时间，用于 spawn grace 判定
 
     // 状态
     this.facing = 'down';
@@ -27,7 +31,7 @@ export class Animal {
     this.attacking = false;
     this.nextAllowedMoveTime = 0;
     this.lastChange = 0;
-  this.enableAI = true; // 可切换 AI 行走
+    this.enableAI = true; // 可切换 AI 行走
 
     // 创建精灵
     this.sprite = scene.physics.add.sprite(x, y, this.textureKey, this.frames.walk.down.start);
@@ -37,8 +41,8 @@ export class Animal {
     // 绑定回调（放 sprite 上，便于调试）
     this.sprite.owner = this;
 
-    this._buildAnimations();
-    this._bindAttackCompleteEvents();
+  this._buildAnimations();
+  if (this.hasAttack) this._bindAttackCompleteEvents();
   }
 
   _normalizeFrames(src) {
@@ -102,7 +106,8 @@ export class Animal {
   }
 
   triggerAttack(forcedFacing) {
-    if (this.attacking || !this.frames.attack) return;
+    if (!this.hasAttack) return;
+    if (this.attacking) return;
     if (!this.facing && this.lastFacing) this.facing = this.lastFacing;
     const face = forcedFacing || this.lastFacing || this.facing || 'down';
     this.attackFacing = face;
@@ -136,6 +141,70 @@ export class Animal {
     this.sprite.setFrame(first);
   }
 
+  // 碰撞后智能调整方向，避免双向同时反转造成“同步漂移”
+  bumpAndTurn(other, dx, dy) {
+    if (this.attacking) return;
+    const now = this.scene.time.now;
+    if (now - this.lastCollisionTurnTime < this.collisionCooldownMs) return; // 冷却内不重复调整
+
+    // 根据相对位置与当前朝向选择一个新方向：
+    // 1. 尝试沿最小重叠轴逃离；
+    // 2. 若与当前方向相反会导致来回振荡，则以一定概率改为垂直方向；
+    // 3. 确保不保持原地或继续朝向重叠中心。
+    let newDir;
+    const absDx = Math.abs(dx);
+    const absDy = Math.abs(dy);
+    const primaryAxis = absDx > absDy ? 'x' : 'y';
+
+    const rand = Math.random();
+    if (primaryAxis === 'x') {
+      // 水平挤压更大
+      if (rand < 0.55) {
+        newDir = dx > 0 ? 'right' : 'left'; // 远离对方中心
+      } else {
+        newDir = rand < 0.775 ? 'up' : 'down'; // 垂直逃逸
+      }
+    } else {
+      // 垂直挤压更大
+      if (rand < 0.55) {
+        newDir = dy > 0 ? 'down' : 'up';
+      } else {
+        newDir = rand < 0.775 ? 'left' : 'right';
+      }
+    }
+
+    // 若新方向与当前方向相同，尝试一个垂直/水平的不同方向，减少卡顿
+    if (newDir === this.facing) {
+      const altSets = {
+        up: ['left','right'],
+        down: ['left','right'],
+        left: ['up','down'],
+        right: ['up','down']
+      };
+      const alts = altSets[this.facing];
+      if (alts) newDir = Phaser.Utils.Array.GetRandom(alts);
+    }
+
+    // 设定速度
+    const body = this.sprite.body;
+    body.setVelocity(0,0);
+    const v = this.speed;
+    switch (newDir) {
+      case 'up': body.setVelocityY(-v); break;
+      case 'down': body.setVelocityY(v); break;
+      case 'left': body.setVelocityX(-v); break;
+      case 'right': body.setVelocityX(v); break;
+      default: return; // 未能决定方向
+    }
+
+    this.facing = newDir;
+    this.lastFacing = newDir;
+    const walkKey = `${this.textureKey}_walk_${newDir}`;
+    if (this.scene.anims.exists(walkKey)) this.sprite.anims.play(walkKey, true);
+    this.lastChange = now; // 推迟下一次 AI 随机
+    this.lastCollisionTurnTime = now;
+  }
+
   update(time) {
   // 已在攻击中或冷却中不改变
   if (this.attacking) return;
@@ -161,7 +230,7 @@ export class Animal {
         const face = this.facing || this.lastFacing || 'down';
         this.idleFacing = face; // 记录本次 idle 朝向
         this.sprite.setFrame(this.frames.walk[face].start);
-        this.triggerAttack(this.idleFacing);
+        if (this.hasAttack) this.triggerAttack(this.idleFacing);
       return;
     }
 
